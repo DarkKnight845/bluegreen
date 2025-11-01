@@ -1,0 +1,65 @@
+# --- Define a custom log format as JSON for easy parsing ---
+log_format json_metrics escape=json '{'
+  '"timestamp": "$time_iso8601",'
+  '"remote_addr": "$remote_addr",'
+  '"request": "$request",'
+  '"status": "$status",'
+  '"body_bytes_sent": "$body_bytes_sent",'
+  '"http_referer": "$http_referer",'
+  '"http_user_agent": "$http_user_agent",'
+
+  # --- Observability Fields ---
+  '"pool": "$upstream_http_x_app_pool",'
+  '"release": "$upstream_http_x_release_id",'
+  '"upstream_addr": "$upstream_addr",'
+  '"upstream_status": "$upstream_status",'
+  '"request_time": "$request_time",'
+  '"upstream_response_time": "$upstream_response_time"'
+'}';
+
+# --- Define the Blue and Green Upstreams ---
+upstream backend_blue_active {
+    server app_blue:80 max_fails=3 fail_timeout=5s;
+    server app_green:80 backup;
+}
+
+upstream backend_green_active {
+    server app_green:80 max_fails=3 fail_timeout=5s;
+    server app_blue:80 backup;
+}
+
+# --- Server Configuration ---
+server {
+    listen 8080;
+
+    access_log /var/log/nginx/metrics.log json_metrics;
+
+    location / {
+        # --- Retry Policy ---
+        proxy_next_upstream error timeout http_500 http_502 http_503 http_504;
+        proxy_next_upstream_tries 3;
+
+        # Short timeouts to fail fast
+        proxy_connect_timeout 2s;
+        proxy_read_timeout 3s;
+        proxy_send_timeout 2s;
+
+        # Forward all necessary headers
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+
+        # Pass headers from the app to the client
+        proxy_pass_request_headers on;
+
+        # --- Pass to the dynamically selected upstream ---
+        proxy_pass http://backend_${ACTIVE_POOL}_active;
+    }
+
+    # Health check endpoint for Nginx itself
+    location /nginx_health {
+        return 200 "nginx is healthy\n";
+        add_header Content-Type text/plain;
+    }
+}
